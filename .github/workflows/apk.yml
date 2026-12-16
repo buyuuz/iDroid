@@ -28,7 +28,7 @@ name: APK
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'feat/mt6993-v0.9']
     tags: ['v*']
     paths-ignore: ['site/**', '**/*.md', '.github/workflows/site.yml', '.github/workflows/issues.yml', '.github/workflows/pr-review.yml', '.github/workflows/docker.yml', '.github/workflows/cache-prune.yml', '.github/ISSUE_TEMPLATE/**', '.github/scripts/**', '.github/prompts/**']
   pull_request:
@@ -286,7 +286,10 @@ jobs:
             work/src/metal2vulkan
           key: ${{ steps.gpu.outputs.cache-primary-key }}
       - name: GPU host
-        run: scripts/build-gpu.sh host
+        run: |
+          c++ -std=c++20 -Igpu/host gpu/tests/mt6993-frame-hint.cpp -pthread -ldl -o /tmp/test-mt6993
+          /tmp/test-mt6993
+          scripts/build-gpu.sh host
 
       - name: Turnip and libadrenotools (gpu-host --driver)
         if: steps.driver.outputs.cache-hit != 'true'

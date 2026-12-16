@@ -61,6 +61,14 @@ class DisplayOut {
   uint32_t height() const { return height_; }
 
   // Whether the app shows what is presented now.
+  // Never delay initial startup, a disconnected client or a retired queue.
+  bool pace_background() {
+    std::unique_lock<std::mutex> hold(lock_);
+    if (!ever_shown_ || retired_ || link_ < 0) return false;
+    return !visibility_.wait_for(hold, std::chrono::milliseconds(500),
+                                 [&] { return showing_ || retired_ || link_ < 0; });
+  }
+
   bool showing() {
     std::lock_guard<std::mutex> hold(lock_);
     return link_ >= 0 && showing_ && !retired_;
@@ -394,6 +402,10 @@ class DisplayOut {
           // 重新取得显示层后从首帧开始计时，同一层的重复通知保留当前统计。
           if (showing && !showing_) reset_counts_locked(0);
           showing_ = showing;
+          if (showing) {
+            ever_shown_ = true;
+            visibility_.notify_all();
+          }
         }
         if (fence >= 0) close(fence);
       }
@@ -406,6 +418,8 @@ class DisplayOut {
         if (showing_) say_("the display: the app is gone");
         link_ = -1;
         showing_ = false;
+        ever_shown_ = false;
+        visibility_.notify_all();
         release_fences_ = false;
         sent_.clear();
         drop = take_fallback_buffers_locked(nullptr);
@@ -449,6 +463,8 @@ class DisplayOut {
   AImageReader* next_reader_ = nullptr;
   std::condition_variable image_released_;
   int link_ = -1;
+  std::condition_variable visibility_;
+  bool ever_shown_ = false;
   bool showing_ = false;
   bool release_fences_ = false;
   bool retired_ = false;

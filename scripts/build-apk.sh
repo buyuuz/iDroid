@@ -40,10 +40,18 @@ APKSIGNER="$(tool "$BT/apksigner")"
 # The zip of the APK's entries; without it nothing can be added to base.apk.
 command -v zip >/dev/null || { echo "build-apk.sh: no zip: it packs the APK (install zip, or zip.exe on Windows)"; exit 1; }
 rm -rf "$O" && mkdir -p "$O/classes" "$O/dex" "$O/gen"
+# Keep the Java and JNI namespace intact while installing alongside upstream.
+VERSION_NAME="0.9-mt6993-$VERSION_CODE"
+sed 's/dev\.idroid\.panel\./dev.idroid.panel.mt6993./g' app/AndroidManifest.xml > "$O/AndroidManifest.xml"
+cp -R app/src "$O/src"
+find "$O/src" -name '*.java' -exec sed -i.bak \
+  -e 's/dev\.idroid\.panel\.logs/dev.idroid.panel.mt6993.logs/g' \
+  -e 's/dev\.idroid\.panel\.files/dev.idroid.panel.mt6993.files/g' \
+  -e 's/"dev\.idroid\.panel"/"dev.idroid.panel.mt6993"/g' {} +
 "$BT/aapt2" compile --dir app/res -o "$O/res.zip"
-"$BT/aapt2" link --debug-mode -o "$O/base.apk" -I "$JAR" --manifest app/AndroidManifest.xml --java "$O/gen" \
+"$BT/aapt2" link --debug-mode -o "$O/base.apk" -I "$JAR" --manifest "$O/AndroidManifest.xml" --rename-manifest-package dev.idroid.panel.mt6993 --java "$O/gen" \
   --version-code "$VERSION_CODE" --version-name "$VERSION_NAME" "$O/res.zip"
-javac --release 8 -Xlint:-options -cp "$JAR" -d "$O/classes" $(find app/src "$O/gen" -name '*.java')
+javac --release 8 -Xlint:-options -cp "$JAR" -d "$O/classes" $(find "$O/src" "$O/gen" -name '*.java')
 # d8 reads a file of its own arguments, which keeps the command line short: where the SDK's
 # wrapper is a batch file, the shell hands it to cmd.exe, which limits what a command line
 # may carry, and the app's classes are more than that.

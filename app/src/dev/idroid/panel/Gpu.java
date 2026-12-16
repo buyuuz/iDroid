@@ -150,6 +150,13 @@ final class Gpu {
                 // the driver's, so that they can change them.
                 List<String> cmd = a.command(c, host);
                 List<String> flags = Kernel.lines(new File(home, "gpu-host.args"));
+                if (flags.isEmpty() && android.os.Build.VERSION.SDK_INT >= 31) {
+                    String soc = android.os.Build.SOC_MODEL;
+                    if ("MT6993".equalsIgnoreCase(soc) || "Dimensity 9500".equalsIgnoreCase(soc)
+                            || "mt6993".equalsIgnoreCase(android.os.Build.HARDWARE)) {
+                        cmd.add("--mt6993");
+                    }
+                }
                 if (flags.isEmpty()) cmd.add("-v"); else cmd.addAll(flags);
                 // The pictures are the guest's panel (--mode): the app lays the panel out by
                 // them, and the identity says what the guest was told to draw. A watch's stay the

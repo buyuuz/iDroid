@@ -96,6 +96,18 @@ class FrameHint {
 
   // The hint service's functions, this process's threads and clock, and what each of those
   // threads is: the platform's below, a test's where it gives them.
+  // Optional NDK android/performance_hint.h entry points. Resolve as a group.
+  struct Graphics {
+    void* (*make)() = nullptr;
+    void (*release)(void*) = nullptr;
+    void (*threads)(void*, const pid_t*, size_t) = nullptr;
+    void (*target)(void*, int64_t) = nullptr;
+    void (*enable)(void*, bool) = nullptr;
+    int (*create)(void*, void*, void**) = nullptr;
+
+    bool available() const { return make && release && threads && target && enable && create; }
+  };
+
   struct Seams {
     std::vector<int32_t> (*threads)() = nullptr;
     int64_t (*now)() = nullptr;
@@ -108,6 +120,7 @@ class FrameHint {
     SetThreads set_threads = nullptr;
     MaxThreads max_threads = nullptr;
     NotifyWorkloadIncrease notify_workload_increase = nullptr;
+    Graphics graphics{};
   };
 
   // `say` writes a line of the host's log.
@@ -123,11 +136,14 @@ class FrameHint {
   // A frame the window drew, `actual_ns` after the compositor's swap, against a refresh of
   // `period_ns`. Nothing for a time of none, or a frame that took a second or more (a guest
   // that stood still, not a frame).
-  void report(int64_t actual_ns, int64_t period_ns) {
+  void report(int64_t actual_ns, int64_t period_ns, bool mt6993 = false) {
     if (actual_ns <= 0 || period_ns <= 0 || actual_ns >= kSecondNs) return;
     std::lock_guard<std::mutex> hold(lock_);
     if (!load()) return;
     const int64_t now = seams_.now();
+    if (threads_at_ < 0 && mt6993 && seams_.graphics.available()) {
+      graphics_limit_ = std::min(kMaxSessionThreads, platform_limit());
+    }
     if (threads_at_ < 0 || now - threads_at_ >= kThreadRefreshNs) update_threads(now);
     if (!session_) return;
     const int64_t effective_target = (period_ns * 3) / 4;
@@ -207,6 +223,13 @@ class FrameHint {
         reinterpret_cast<MaxThreads>(dlsym(lib, "APerformanceHint_getMaxGraphicsPipelineThreadsCount"));
     seams_.notify_workload_increase = reinterpret_cast<NotifyWorkloadIncrease>(
         dlsym(lib, "APerformanceHint_notifyWorkloadIncrease"));
+    auto& g = seams_.graphics;
+    g.make = reinterpret_cast<decltype(g.make)>(dlsym(lib, "ASessionCreationConfig_create"));
+    g.release = reinterpret_cast<decltype(g.release)>(dlsym(lib, "ASessionCreationConfig_release"));
+    g.threads = reinterpret_cast<decltype(g.threads)>(dlsym(lib, "ASessionCreationConfig_setTids"));
+    g.target = reinterpret_cast<decltype(g.target)>(dlsym(lib, "ASessionCreationConfig_setTargetWorkDurationNanos"));
+    g.enable = reinterpret_cast<decltype(g.enable)>(dlsym(lib, "ASessionCreationConfig_setGraphicsPipeline"));
+    g.create = reinterpret_cast<decltype(g.create)>(dlsym(lib, "APerformanceHint_createSessionUsingConfig"));
     if (!get_manager || !seams_.create || !seams_.update_target || !seams_.report || !seams_.close) {
       say_("the frame hint: this Android has no performance hints");
       return false;
@@ -285,7 +308,30 @@ class FrameHint {
     if (session_) {
       if (seams_.set_threads(session_, want.data(), count) != 0) return false;
     } else {
-      session_ = seams_.create(manager_, want.data(), count, target_ns_ ? target_ns_ : kSecondNs / 60);
+      const int64_t target = target_ns_ ? target_ns_ : kSecondNs / 60;
+      if (graphics_limit_) {
+        const auto& g = seams_.graphics;
+        if (void* cfg = g.make()) {
+          g.threads(cfg, want.data(), count);
+          g.target(cfg, target);
+          g.enable(cfg, true);
+          void* candidate = nullptr;
+          const int rc = g.create(manager_, cfg, &candidate);
+          g.release(cfg);
+          if (rc == 0 && candidate) {
+            session_ = candidate;
+            say_("the frame hint: MT6993 graphics pipeline (%zu threads)", count);
+          } else if (candidate) {
+            // EBUSY may still return a live session.
+            seams_.close(candidate);
+          }
+        }
+        if (!session_) {
+          graphics_limit_ = 0;
+          say_("the frame hint: MT6993 falling back to standard hints");
+        }
+      }
+      if (!session_) session_ = seams_.create(manager_, want.data(), count, target);
       if (!session_) return false;
     }
     tids_.assign(want.begin(), want.begin() + count);
@@ -308,9 +354,10 @@ class FrameHint {
 
     size_t n = all_.size();
     std::vector<int32_t> ranked;
-    if (n > kMaxSessionThreads) {
+    const size_t limit = graphics_limit_ ? graphics_limit_ : kMaxSessionThreads;
+    if (n > limit) {
       ranked = preferred();
-      n = kMaxSessionThreads;
+      n = limit;
       if (try_threads(ranked, n)) return;
     } else if (try_threads(all_, n)) return;
     const size_t first = n;  // the largest count actually handed over, for the refusal line
@@ -356,6 +403,7 @@ class FrameHint {
   void* session_ = nullptr;
   std::vector<int32_t> tids_;  // the session's, sorted
   std::vector<int32_t> all_;   // this process's, as last read
+  size_t graphics_limit_ = 0;
   int64_t threads_at_ = -1;     // when they were last read
   int64_t last_report_at_ = -1;
   int64_t target_ns_ = 0;
