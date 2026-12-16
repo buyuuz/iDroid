@@ -46,3 +46,5 @@ Allow-unordered-in-place-shader-blends-on-RGB10A8_2P.patch
 A-nearest-pixel-sampler-s-run-time-offset-moves-its-.patch
 A-declared-heap-that-no-command-reaches-by-address-i.patch
 runtime-cache-heap_image_requirements-per-TextureDes.patch
+runtime-allow-coherent-MT6993-tile-reads-without-the.patch
+runtime-reuse-full-pass-home-barrier-without-skippin.patch

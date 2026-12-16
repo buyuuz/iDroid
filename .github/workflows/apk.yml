@@ -8,7 +8,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: mt6993-${{ github.ref }}
+  group: mt6993-tile-${{ github.ref }}
   cancel-in-progress: true
 env:
   RVG_COMMITTED_METALLIBS: 1

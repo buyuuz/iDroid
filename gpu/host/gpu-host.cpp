@@ -3422,6 +3422,7 @@ int main(int argc, char** argv) {
       g_batch = false;
     } else if (!strcmp(argv[arg], "--mt6993")) {
       g_mt6993 = true;
+      setenv("IDROID_MT6993_TILE", "1", 1);
     } else if (!strcmp(argv[arg], "--no-frame-hint")) {
       g_frame_hint = false;
     } else {
@@ -3442,6 +3443,7 @@ int main(int argc, char** argv) {
             "                   textures; every texture with the low bits of its object\n"
             "  --env NAME=VALUE the environment variable, set before the library is loaded\n"
             "  --no-batch       the bundle's creates and destroys one a call, not held and sent together\n"
+            "  --mt6993         use MT6993 background pacing, graphics hints and supported tile reads\n"
             "  --no-frame-hint  no performance hint session of this process's threads, which each frame's\n"
             "                   time from its swap to the window's picture is reported to (frame_hint.hpp)\n"
             "  --driver DIR     Vulkan through the driver in DIR (libvulkan_freedreno.so) in place of the\n"

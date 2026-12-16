@@ -1,0 +1,106 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Codex <codex@openai.com>
+Date: Wed, 16 Dec 2026 17:55:50 +0800
+Subject: [PATCH] runtime: reuse full pass home barrier without skipping image
+ transitions
+
+Adapt 520Yui940/iDroid v0.8.2-mt6993 patch 0053 for the v0.9 encoder. Keep the existing stage masks and invalidate on any new work or deferred dependency.
+
+Signed-off-by: Codex <codex@openai.com>
+---
+ crates/metal2vulkan-runtime/src/command.rs    | 19 +++++++++++++++++++
+ .../src/render_encoder.rs                     |  9 +++++++--
+ 2 files changed, 26 insertions(+), 2 deletions(-)
+
+diff --git a/crates/metal2vulkan-runtime/src/command.rs b/crates/metal2vulkan-runtime/src/command.rs
+index 384a5b3a4c0520d0cc949594a67f5834eb811982..3857b7a0120f949ff56ea2988650df13451e2d9f 100644
+--- a/crates/metal2vulkan-runtime/src/command.rs
++++ b/crates/metal2vulkan-runtime/src/command.rs
+@@ -323,6 +323,11 @@ pub(crate) struct Building {
+     /// reaches every later command ([`Reach::Commands`]), whatever the command that pays it
+     /// names.
+     owed_all: bool,
++    /// True immediately after a render pass's `PassHomeBarriers` emitted a full `-> ALL_COMMANDS`
++    /// barrier with no subsequent GPU commands recorded on this segment. Cleared on any
++    /// `current()` access so the next render pass can skip a duplicate `ALL_COMMANDS` memory
++    /// barrier if no image needs a layout transition.
++    clean_after_barrier: bool,
+     /// A dispatch wrote since the last barrier that reached indirect argument reads: a barrier
+     /// between dispatches leaves them out unless the dispatch after it is indirect, so an
+     /// indirect dispatch after such a write needs one that reaches them.
+@@ -680,6 +685,7 @@ impl CommandBuffer {
+                         stamps: None,
+                         owed: None,
+                         owed_all: false,
++                        clean_after_barrier: false,
+                         args_unordered: false,
+                         bound: None,
+                         views: crate::bound::Held::default(),
+@@ -1675,6 +1681,7 @@ impl Building {
+     /// The current segment's command buffer, begun where it has none. Commands after a signal go
+     /// in a new segment.
+     fn current(&mut self) -> Result<vk::CommandBuffer, Error> {
++        self.clean_after_barrier = false;
+         if !self.last().signals.is_empty() {
+             self.split()?;
+         }
+@@ -1830,6 +1837,7 @@ impl Building {
+     /// everything before it: the command that pays it reads them first, to count it by what that
+     /// command depends on.
+     pub(crate) fn owe(&mut self, cause: Owed) {
++        self.clean_after_barrier = false;
+         self.owed = Some(self.owed.map_or(cause, |owed| owed.min(cause)));
+     }
+ 
+@@ -1842,6 +1850,17 @@ impl Building {
+         self.owed_all = true;
+     }
+ 
++    /// Records that the segment just emitted a full `-> ALL_COMMANDS` memory barrier with no
++    /// subsequent GPU commands. Cleared automatically on any [`Self::current`] call.
++    pub(crate) fn mark_clean_after_barrier(&mut self) {
++        self.clean_after_barrier = true;
++    }
++
++    /// Consumes and returns [`Self::clean_after_barrier`].
++    pub(crate) fn take_clean_after_barrier(&mut self) -> bool {
++        std::mem::replace(&mut self.clean_after_barrier, false)
++    }
++
+     /// Whether the next command opens a command buffer of the segments: the last segment has
+     /// none begun, or a signal ends it first. Every command before it is then in a command buffer
+     /// that ended on the queue, whose end barrier orders it before every later command
+diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
+index 2c3ad9b5a6e24fb24c261f1734c268eacdcb4dd0..2e9a843515ffabc8fe3ca456ab2e972b3941e8da 100644
+--- a/crates/metal2vulkan-runtime/src/render_encoder.rs
++++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
+@@ -1382,7 +1382,7 @@ fn begin(
+         })
+     };
+     building.overs_before_pass(overs_before(), whole)?;
+-    let opens = building.opens_command_buffer();
++    let ordered = building.opens_command_buffer() || building.take_clean_after_barrier();
+     let command = building.ordered_command()?;
+     // Set 2, which the load reads, bound before anything is marked or moved: nothing after fails.
+     if planes_in {
+@@ -1462,7 +1462,8 @@ fn begin(
+     // A pass that opens its command buffer and moves no attachment needs no first barrier: each
+     // earlier command buffer on the queue ended with one that orders it before every later
+     // command.
+-    if !(opens && away.is_empty()) {
++    // The previous pass may also have emitted a full home barrier. Keep all layout moves.
++    if !(ordered && away.is_empty()) {
+         // SAFETY: the command buffer records outside any render pass and keeps each attachment's
+         // texture until it retires; each attachment is in its home layout between commands,
+         // which the barrier moves to the layout the pass names.
+@@ -6401,6 +6402,10 @@ impl RenderCommandEncoder {
+                 );
+             }
+             building.count(Metric::PassHomeBarriers);
++            // Subsequent resolves, stand-in stores and YCbCr writes call owe_pass.
++            if core.tile_image_color_read && !core.feedback_loop {
++                building.mark_clean_after_barrier();
++            }
+         }
+         // A resolve into a resolve image copies its render area into the buffer's bytes, at the
+         // texture's pitch, after the barrier that moved the image home; the barrier that orders
