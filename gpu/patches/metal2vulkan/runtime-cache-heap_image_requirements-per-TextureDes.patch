@@ -10,7 +10,7 @@ Signed-off-by: 520Yui940 <184087827+520Yui940@users.noreply.github.com>
  2 files changed, 32 insertions(+), 11 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
-index 9e3da3e..bc35a85 100644
+index 9e3da3ef894d521b1acac65e564edf9dae2107ef..bc35a857a6c62e9747db2d277844ff42110a80b5 100644
 --- a/crates/metal2vulkan-runtime/src/device.rs
 +++ b/crates/metal2vulkan-runtime/src/device.rs
 @@ -358,6 +358,12 @@ pub(crate) struct Core {
@@ -35,7 +35,7 @@ index 9e3da3e..bc35a85 100644
              fail_private: std::sync::atomic::AtomicU32::new(0),
              #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
 diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
-index 4b5e777..fafb7ce 100644
+index 4b5e777e292009aa54c5a8edcc4f14db205ad43f..fafb7ce642ddf106f44584cb45d683bb7426e68d 100644
 --- a/crates/metal2vulkan-runtime/src/texture.rs
 +++ b/crates/metal2vulkan-runtime/src/texture.rs
 @@ -101,7 +101,7 @@ pub enum StorageMode {
