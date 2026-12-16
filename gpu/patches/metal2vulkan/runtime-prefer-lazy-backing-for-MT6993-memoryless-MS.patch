@@ -1,0 +1,124 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Codex <codex@openai.com>
+Date: Wed, 16 Dec 2026 18:02:16 +0800
+Subject: [PATCH] runtime: prefer lazy backing for MT6993 memoryless MSAA
+ attachments
+
+Adapt 520Yui940/iDroid v0.8.2-mt6993 patch 0051 to the v0.9 format query cache. Limit to one-level direct-format memoryless MSAA render targets on the coherent tile path. Keep pooled memory when lazy types are incompatible.
+
+Signed-off-by: Codex <codex@openai.com>
+---
+ crates/metal2vulkan-runtime/src/device.rs  |  8 ++++
+ crates/metal2vulkan-runtime/src/texture.rs | 45 ++++++++++++++++++++--
+ 2 files changed, 50 insertions(+), 3 deletions(-)
+
+diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
+index 24865e394fda57f9f9a3de9a98896ec69b0c7a22..0bbf3c53dacb53d69729036e263d5d3aef096557 100644
+--- a/crates/metal2vulkan-runtime/src/device.rs
++++ b/crates/metal2vulkan-runtime/src/device.rs
+@@ -277,6 +277,8 @@ pub(crate) struct Core {
+     /// The device-local memory types, one bit each: a texture's image takes the first its
+     /// requirements allow.
+     pub(crate) device_local: u32,
++    /// Device-local memory types supporting lazily allocated transient attachments.
++    pub(crate) lazy_types: u32,
+     unified_memory: bool,
+     /// Whether the device needs the Adreno 840 FlexRender two-subpass own-inputs workaround
+     /// (`VK_DRIVER_ID_QUALCOMM_PROPRIETARY`).
+@@ -1152,6 +1154,11 @@ impl Device {
+             })
+             .fold(0, |bits, (index, _)| bits | 1 << index);
+ 
++        let lazy_types = (0u32..)
++            .zip(capabilities.memory.memory_types_as_slice())
++            .filter(|(_, t)| t.property_flags.contains(vk::MemoryPropertyFlags::LAZILY_ALLOCATED))
++            .fold(0u32, |bits, (index, _)| bits | (1u32 << index))
++            & device_local;
+         let work = Work::new();
+         let alignment = memory::buffer_alignment(&device);
+         let pool = Pool::new(
+@@ -1176,6 +1183,7 @@ impl Device {
+             memory_types,
+             coherence,
+             device_local,
++            lazy_types,
+             unified_memory,
+             adreno_two_subpasses,
+             rebinds_arrays,
+diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
+index 8d9c80c6b4d57b7e6e414951a9e74448aabb30c3..d4b300bccaaae45bcd2b9589acfeb95ec24fab2e 100644
+--- a/crates/metal2vulkan-runtime/src/texture.rs
++++ b/crates/metal2vulkan-runtime/src/texture.rs
+@@ -2344,7 +2344,9 @@ impl Device {
+         let (mut named, mut first, mut home) = (named, first, home);
+         // A texture the runtime places reads zero until written ([`Zero`]): not one in a heap's
+         // memory or over a buffer's bytes.
+-        let placed = matches!(source, Source::Plain);
++        // Memoryless transient attachments have no transfer usage and no initial contents.
++        let placed = matches!(source, Source::Plain)
++            && !plan.usage.contains(vk::ImageUsageFlags::TRANSIENT_ATTACHMENT);
+         // Over an import in place, the import's buffer and the image's offset in it.
+         let mut acquired = None;
+         // In place, where its linear image takes the attachment usage for resolves, the bytes
+@@ -4065,6 +4067,37 @@ fn planned(
+                 && shape.layers <= p.max_array_layers
+         })
+     };
++    // Only single-level memoryless MSAA attachments on the MT6993 tile path.
++    // Keep the regular plan for shadows, sampled views and multi-plane formats.
++    if core.tile_image_color_read
++        && !core.feedback_loop
++        && core.lazy_types != 0
++        && d.storage_mode == StorageMode::Memoryless
++        && d.texture_type == TextureType::Type2DMultisample
++        && d.mipmap_level_count == 1
++        && d.sample_count > 1
++        && d.sample_count.is_power_of_two()
++        && usage == TextureUsage::RENDER_TARGET
++        && !plan.read
++        && !plan.storage
++        && !plan.extended
++        && plan.attachment_word.is_none()
++        && plan.view_formats.is_empty()
++        && plan.second_of(d).is_none()
++        && plan.emulation == FormatEmulation::Direct
++    {
++        let attachments = plan.usage
++            & (vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT);
++        let transient = attachments | vk::ImageUsageFlags::TRANSIENT_ATTACHMENT;
++        let candidate = plan.query(shape, vk::ImageTiling::OPTIMAL, transient, plan.flags(shape));
++        if !attachments.is_empty() && fits(&ask(&candidate)) {
++            plan.usage = transient;
++            plan.attachment_reads = false;
++            plan.sampled = None;
++            plan.resolves = false;
++            return Ok(plan);
++        }
++    }
+     if resolves && !fits(&properties) {
+         resolves = false;
+         query.usage = image_usage;
+@@ -5264,7 +5297,13 @@ impl Made {
+         // A place in a texture block where the image takes the blocks' memory type and the device
+         // does not require an allocation of its own for it (preferring one is no reason): one of
+         // its own length where it is longer than a block.
+-        let placed = dedicated.requires_dedicated_allocation == vk::FALSE
++        let lazy = if plan.usage.contains(vk::ImageUsageFlags::TRANSIENT_ATTACHMENT) {
++            bits & core.lazy_types
++        } else {
++            0
++        };
++        let placed = lazy == 0
++            && dedicated.requires_dedicated_allocation == vk::FALSE
+             && bits & (1 << core.memory_type(MemoryClass::Private)) != 0;
+         // Where the device-local memory has no texture block left, memory of its own.
+         let pooled = match placed && matches!(bind, Bind::Pooled) {
+@@ -5306,7 +5345,7 @@ impl Made {
+             )
+         } else {
+             // Vulkan gives every image of no external handle type a device-local type.
+-            let local = bits & core.device_local;
++            let local = if lazy != 0 { lazy } else { bits & core.device_local };
+             let memory_type = match local {
+                 0 => bits.trailing_zeros(),
+                 _ => local.trailing_zeros(),

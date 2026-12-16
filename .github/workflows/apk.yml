@@ -8,7 +8,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: mt6993-tile-${{ github.ref }}
+  group: mt6993-apk-${{ github.ref }}
   cancel-in-progress: true
 env:
   RVG_COMMITTED_METALLIBS: 1
@@ -196,7 +196,9 @@ jobs:
       - name: APK
         id: apk
         run: |
+          set -o pipefail
           scripts/build-apk.sh | tee build/apk.log
+          grep -F "dev.idroid.panel.MainActivity" build/apk/badging.txt
           # Every part is in it: build-apk.sh only warns about a missing one.
           if grep '^build-apk.sh: no' build/apk.log; then exit 1; fi
           echo "version=$(sed -n 's/^build-apk.sh: version \([^ ]*\) .*/\1/p' build/apk.log)" >> "$GITHUB_OUTPUT"
