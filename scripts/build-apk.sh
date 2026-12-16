@@ -17,10 +17,6 @@ O=build/apk
 # it as git describe says it ("0.3-2-gabc1234", "-dirty" with uncommitted changes); the code
 # is the number of commits, which only grows. Without git (a source archive) VERSION_NAME and
 # VERSION_CODE give them.
-if [ -z "$VERSION_NAME" ]; then
-  VERSION_NAME="$(git describe --tags --match 'v[0-9]*' --dirty 2>/dev/null | sed 's/^v//')"
-  [ -n "$VERSION_NAME" ] || { VERSION_NAME=0.0-unknown; echo "build-apk.sh: no git tag: version $VERSION_NAME"; }
-fi
 if [ -z "$VERSION_CODE" ]; then
   VERSION_CODE="$(git rev-list --count HEAD 2>/dev/null)"
   [ -n "$VERSION_CODE" ] || { VERSION_CODE=1; echo "build-apk.sh: no git history: version code 1"; }
@@ -199,5 +195,8 @@ KS=build/debug.keystore
 [ -f "$KS" ] || keytool -genkeypair -keystore "$KS" -storepass android -keypass android -alias debug -keyalg RSA \
   -keysize 2048 -validity 10000 -dname "CN=iDroid debug" >/dev/null 2>&1
 "$APKSIGNER" sign --ks "$KS" --ks-pass pass:android --key-pass pass:android --out "$O/idroid.apk" "$O/aligned.apk"
+"$APKSIGNER" verify "$O/idroid.apk"
+"$BT/aapt2" dump badging "$O/idroid.apk" > "$O/badging.txt"
+grep -F "package: name='dev.idroid.panel.mt6993'" "$O/badging.txt" >/dev/null || exit 1
 ls -l "$O/idroid.apk"
 echo "build-apk.sh: version $VERSION_NAME ($VERSION_CODE)"
